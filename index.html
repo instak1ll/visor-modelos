@@ -94325,6 +94325,25 @@ function anadir(nombre, objeto, formato, animaciones, bytes) {
       }
       entrada.animaciones = clips;
       entrada.mixer = mixer;
+      // Interruptor por mecanismo: cada clip es de un solo sentido (cerrado ->
+      // abierto). El estado vive aqui: al terminar de abrir se queda en "open"
+      // (la pose la sostiene el clamp); el siguiente pulsar rebobina el clip
+      // (timeScale negativo) y al terminar de rebobinar vuelve a "closed".
+      entrada.estados = new Map();
+      for (const clip of clips) entrada.estados.set(clip.name, "closed");
+      mixer.addEventListener("finished", (e) => {
+        const clip = e.action.getClip();
+        const est = entrada.estados.get(clip.name);
+        if (est === "abriendo") {
+          e.action.time = clip.duration;
+          e.action.paused = true;
+          entrada.estados.set(clip.name, "open");
+        } else if (est === "cerrando") {
+          e.action.time = 0;
+          e.action.paused = true;
+          entrada.estados.set(clip.name, "closed");
+        }
+      });
     } catch (e) {
       console.warn("no pude montar la animacion de " + nombre, e);
     }
@@ -94377,13 +94396,27 @@ function nombresDeTracks(clip) {
   return nombres;
 }
 
-// Reproduce UN clip sin tocar los demas: cada mecanismo es independiente
-// (se puede dejar la puerta abierta mientras se saca un cajon). Pulsar
-// otra vez la misma pieza reinicia el clip desde el principio.
+// Interruptor por mecanismo: el clip es de un solo sentido (cerrado -> abierto).
+// Pulsar con el mecanismo cerrado lo abre y se queda (clampWhenFinished sostiene
+// la pose); pulsar con el mecanismo abierto rebobina el clip (timeScale
+// negativo) hasta volver a la pose inicial. El estado vive en m.estados.
 function reproducirClip(m, clip) {
   if (!m || !m.mixer || !clip) return false;
   const accion = m.mixer.clipAction(clip);
-  accion.reset().play();
+  const est = m.estados ? m.estados.get(clip.name) || "closed" : "closed";
+  if (est === "open") {
+    accion.timeScale = -1;
+    accion.paused = false;
+    accion.time = clip.duration;
+    accion.play();
+    if (m.estados) m.estados.set(clip.name, "cerrando");
+  } else {
+    accion.reset();
+    accion.timeScale = 1;
+    accion.paused = false;
+    accion.play();
+    if (m.estados) m.estados.set(clip.name, "abriendo");
+  }
   relojAnim.getDelta(); // descarta el tiempo acumulado: el clip empieza ahora
   return true;
 }
@@ -94841,7 +94874,14 @@ document.getElementById("btnAnimar").addEventListener("click", () => {
   for (const m of modelos) {
     if (!m.mixer) continue;
     m.mixer.stopAllAction();
-    for (const c of m.animaciones) m.mixer.clipAction(c).reset().play();
+    for (const c of m.animaciones) {
+      const accion = m.mixer.clipAction(c);
+      accion.reset();
+      accion.timeScale = 1;
+      accion.paused = false;
+      accion.play();
+      if (m.estados) m.estados.set(c.name, "open"); // al terminar estara abierta
+    }
     relojAnim.getDelta(); // descarta el tiempo acumulado mientras no animaba
     n += m.animaciones.length;
   }
@@ -94989,6 +95029,9 @@ globalThis.__visor3d = {
         corriendo: m.mixer ? m.mixer.clipAction(c).isRunning() : false,
       })),
     })),
+  // Estado del interruptor por mecanismo: closed / open / abriendo / cerrando.
+  estados: () =>
+    modelos.map((m) => ({ nombre: m.nombre, estados: m.estados ? Object.fromEntries(m.estados) : {} })),
   THREE,
   // Para poder medir desde fuera (verificar-fase2.mjs): sin esto no hay forma
   // de comprobar si el entorno esta puesto ni cuanta memoria ocupa el contexto.
