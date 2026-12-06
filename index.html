@@ -52,7 +52,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0d141c;
     <p>o pulsa para elegir un archivo</p>
     <p class="formatos">
       .gltf · .glb · .obj · .stl · .ply · .js<br>
-      <kbd>arrastrar</kbd> girar · <kbd>rueda</kbd> zoom · <kbd>doble clic</kbd> centrar
+      <kbd>arrastrar</kbd> girar · <kbd>rueda</kbd> zoom · <kbd>doble clic</kbd> centrar<br>
+      <kbd>clic</kbd> en una pieza: reproduce la animacion de esa pieza
     </p>
   </div>
 </div>
@@ -94362,6 +94363,42 @@ function anadir(nombre, objeto, formato, animaciones, bytes) {
   return { tamanio, centro };
 }
 
+// ------------------------------------------------- animacion por mecanismo
+// Cada clip glTF apunta a nodos concretos (channel.target.node). Para poder
+// pulsar una pieza del 3D y que se reproduzca SU animacion, se mapea clip ->
+// conjunto de nombres de nodo que menciona en sus tracks, y al pulsar se
+// recorre la cadena de ancestros de la malla golpeada.
+function nombresDeTracks(clip) {
+  const nombres = new Set();
+  for (const t of clip.tracks || []) {
+    const p = t.name.indexOf(".");
+    if (p > 0) nombres.add(t.name.slice(0, p)); // formato three: "nodo.propiedad"
+  }
+  return nombres;
+}
+
+// Reproduce UN clip sin tocar los demas: cada mecanismo es independiente
+// (se puede dejar la puerta abierta mientras se saca un cajon). Pulsar
+// otra vez la misma pieza reinicia el clip desde el principio.
+function reproducirClip(m, clip) {
+  if (!m || !m.mixer || !clip) return false;
+  const accion = m.mixer.clipAction(clip);
+  accion.reset().play();
+  relojAnim.getDelta(); // descarta el tiempo acumulado: el clip empieza ahora
+  return true;
+}
+
+// ¿Que clip mueve a esta malla? Sube por los ancestros hasta la raiz.
+function clipDeMalla(m, objeto) {
+  const cadena = new Set();
+  for (let o = objeto; o; o = o.parent) if (o.name) cadena.add(o.name);
+  for (const clip of m.animaciones || []) {
+    const nombres = nombresDeTracks(clip);
+    for (const n of cadena) if (nombres.has(n)) return clip;
+  }
+  return null;
+}
+
 /** Encaja la cámara a TODO lo que hay cargado. */
 function centrarCamara() {
   if (!modelos.length) return;
@@ -94737,6 +94774,28 @@ function pintarLista() {
       centrarCamara();
     });
     lista.appendChild(d);
+    // Cada animacion del modelo como su propia pastilla: reproduce solo ese
+    // clip. Antes «Animar» disparaba todos a la vez y no habia forma de
+    // mirar una pieza por separado.
+    if (m.animaciones && m.animaciones.length) {
+      const fila = document.createElement("div");
+      fila.style.cssText = "display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 6px";
+      for (const clip of m.animaciones) {
+        const b = document.createElement("div");
+        b.textContent = "▶ " + (clip.name || "clip");
+        b.style.cssText =
+          "padding:2px 8px;border:1px solid #2d5b80;border-radius:6px;" +
+          "background:#16283a;color:#bfe4ff;cursor:pointer";
+        b.title = "reproducir esta animacion por separado";
+        b.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          reproducirClip(m, clip);
+          avisar("reproduciendo: " + (clip.name || "clip"));
+        });
+        fila.appendChild(b);
+      }
+      lista.appendChild(fila);
+    }
   }
   pintarInfo();
 }
@@ -94791,6 +94850,51 @@ document.getElementById("btnAnimar").addEventListener("click", () => {
   } else {
     avisar(n === 1 ? "reproduciendo 1 animacion" : `reproduciendo ${n} animaciones`);
   }
+});
+
+// ---------------------------------------------------- click en pieza del 3D
+// Arrastrar gira; pulsar (menos de 5 px de movimiento) anima la pieza golpeada.
+// El rayo se lanza contra los modelos visibles; el clip que corresponde a la
+// malla se reproduce con reproducirClip. Se expone como __visor3d.clicEn para
+// que verificar-clic-anim.mjs lo pruebe desde fuera sin fingir un puntero.
+const rayador = new THREE.Raycaster();
+const punteroNdc = new THREE.Vector2();
+let _inicioPuntero = null;
+
+function clicEn(clientX, clientY) {
+  if (!modelos.length) return null;
+  punteroNdc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  rayador.setFromCamera(punteroNdc, camara);
+  const visibles = modelos.filter((m) => m.objeto.visible);
+  const golpes = rayador.intersectObjects(visibles.map((m) => m.objeto), true);
+  if (!golpes.length) return null;
+  const golpeado = golpes[0].object;
+  const m = visibles.find((mm) => {
+    for (let o = golpeado; o; o = o.parent) if (o === mm.objeto) return true;
+    return false;
+  });
+  if (!m) return null;
+  const clip = clipDeMalla(m, golpeado);
+  if (!clip) {
+    avisar("esa pieza no tiene animacion asociada");
+    return null;
+  }
+  reproducirClip(m, clip);
+  avisar("reproduciendo: " + (clip.name || "clip") + " (" + m.nombre + ")");
+  return clip.name || null;
+}
+
+lienzo.addEventListener("pointerdown", (e) => {
+  _inicioPuntero = { x: e.clientX, y: e.clientY };
+});
+lienzo.addEventListener("pointerup", (e) => {
+  const ini = _inicioPuntero;
+  _inicioPuntero = null;
+  if (!ini) return;
+  const dx = e.clientX - ini.x;
+  const dy = e.clientY - ini.y;
+  if (dx * dx + dy * dy > 25) return; // era un arrastre de orbita, no un clic
+  clicEn(e.clientX, e.clientY);
 });
 
 document.getElementById("btnLineas").addEventListener("click", () => {
@@ -94868,6 +94972,23 @@ globalThis.__visor3d = {
   // modelos y recursos. Es lo que prueban verificar-fase3.mjs.
   cargarArchivos: cargarArchivos,
   centrar: centrarCamara,
+  // Clic en coordenadas de pantalla: mismo camino que el puntero real.
+  clicEn,
+  // Reproduce un clip por nombre desde fuera (pruebas y automatizacion).
+  reproducir: (nombreModelo, nombreClip) => {
+    const m = modelos.find((x) => x.nombre === nombreModelo);
+    const clip = m && m.animaciones.find((c) => c.name === nombreClip);
+    return m && clip ? reproducirClip(m, clip) : false;
+  },
+  // Estado de reproduccion por modelo y clip, para medir desde fuera.
+  corriendo: () =>
+    modelos.map((m) => ({
+      nombre: m.nombre,
+      clips: (m.animaciones || []).map((c) => ({
+        nombre: c.name,
+        corriendo: m.mixer ? m.mixer.clipAction(c).isRunning() : false,
+      })),
+    })),
   THREE,
   // Para poder medir desde fuera (verificar-fase2.mjs): sin esto no hay forma
   // de comprobar si el entorno esta puesto ni cuanta memoria ocupa el contexto.
