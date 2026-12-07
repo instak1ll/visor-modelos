@@ -94320,8 +94320,15 @@ function anadir(nombre, objeto, formato, animaciones, bytes) {
       const mixer = new THREE.AnimationMixer(raiz);
       for (const clip of clips) {
         const accion = mixer.clipAction(clip);
-        accion.setLoop(THREE.LoopOnce, 1);
-        accion.clampWhenFinished = true;
+        // los clips "bucle_" son continuos (ruedas girando, intermitentes):
+        // se reproducen en repeticion infinita; el resto son gestos que se
+        // reproducen una vez y sostengan su pose final (clamp)
+        if (clip.name && clip.name.startsWith("bucle_")) {
+          accion.setLoop(THREE.LoopRepeat, Infinity);
+        } else {
+          accion.setLoop(THREE.LoopOnce, 1);
+          accion.clampWhenFinished = true;
+        }
       }
       entrada.animaciones = clips;
       entrada.mixer = mixer;
@@ -94403,6 +94410,16 @@ function nombresDeTracks(clip) {
 function reproducirClip(m, clip) {
   if (!m || !m.mixer || !clip) return false;
   const accion = m.mixer.clipAction(clip);
+  // los bucles (ruedas, intermitentes) siempre se relanzan desde el inicio:
+  // no tienen sentido "cerrar" rebobinando un giro continuo
+  if (clip.name && clip.name.startsWith("bucle_")) {
+    accion.reset();
+    accion.timeScale = 1;
+    accion.paused = false;
+    accion.play();
+    relojAnim.getDelta();
+    return true;
+  }
   const est = m.estados ? m.estados.get(clip.name) || "closed" : "closed";
   if (est === "open") {
     accion.timeScale = -1;
@@ -95032,6 +95049,14 @@ globalThis.__visor3d = {
   // Estado del interruptor por mecanismo: closed / open / abriendo / cerrando.
   estados: () =>
     modelos.map((m) => ({ nombre: m.nombre, estados: m.estados ? Object.fromEntries(m.estados) : {} })),
+  // Tiempo de la accion de un clip (para medir desde fuera si una pista muere)
+  tiempoAccion: (nombreModelo, nombreClip) => {
+    const m = modelos.find((x) => x.nombre === nombreModelo);
+    const clip = m && m.animaciones.find((c) => c.name === nombreClip);
+    if (!m || !m.mixer || !clip) return null;
+    const accion = m.mixer.clipAction(clip);
+    return { time: +accion.time.toFixed(3), paused: accion.paused, running: accion.isRunning() };
+  },
   THREE,
   // Para poder medir desde fuera (verificar-fase2.mjs): sin esto no hay forma
   // de comprobar si el entorno esta puesto ni cuanta memoria ocupa el contexto.
